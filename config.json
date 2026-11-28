@@ -43,6 +43,12 @@
       "name": "UIPA",
       "list_url": "https://www.uipa.or.kr/webuser/page/main.html",
       "base_url": "https://www.uipa.or.kr"
+    },
+    {
+      "enabled": true,
+      "name": "로봇산업진흥원",
+      "list_url": "https://www.kiria.org/",
+      "base_url": "https://www.kiria.org"
     }
   ],
   "email": {
