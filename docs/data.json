@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-07 00:08:24",
+  "updated_at": "2026-12-07 00:08:53",
   "keywords": [
     "AI",
     "인공지능",
@@ -11,7 +11,8 @@
   ],
   "exclude_keywords": [
     "어업용",
-    "일반음식점"
+    "일반음식점",
+    "어촌"
   ],
   "search_days": 0,
   "auto_archive_expired": true,
