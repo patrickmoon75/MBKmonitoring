@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-08T07:46:13.004064",
+  "updated_at": "2026-12-09T06:51:15.341769",
   "seen_ids": [
     "bizinfo_PBLN_000000000127709",
     "bizinfo_PBLN_000000000127721",
@@ -124,6 +124,7 @@
     "bizinfo_PBLN_000000000128296",
     "bizinfo_PBLN_000000000128302",
     "bizinfo_PBLN_000000000128304",
+    "bizinfo_PBLN_000000000128317",
     "custom_UIPA_2027년지역디지털기업성장지원사업선도기업사업화지원신규지",
     "custom_UIPA_AI모션제어실습장비구매",
     "custom_UIPA_울산주력산업연계AI팩토리및AX확산신규과제발굴기획",
@@ -164,6 +165,8 @@
     "egbiz_PD000000057859",
     "egbiz_PD000000057861",
     "egbiz_PD000000057876",
+    "egbiz_PD000000057877",
+    "egbiz_PD000000057886",
     "kocca_bbs_2012645",
     "kocca_bbs_2012757",
     "kocca_bbs_2012763",
@@ -301,6 +304,8 @@
     "kstartup_179959",
     "kstartup_179961",
     "kstartup_179962",
-    "kstartup_179963"
+    "kstartup_179963",
+    "kstartup_179966",
+    "kstartup_179971"
   ]
 }
