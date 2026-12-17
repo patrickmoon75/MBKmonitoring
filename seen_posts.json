@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-16T09:54:35.177403",
+  "updated_at": "2026-12-17T02:35:00.664637",
   "seen_ids": [
     "bizinfo_PBLN_000000000127709",
     "bizinfo_PBLN_000000000127721",
@@ -195,6 +195,9 @@
     "egbiz_PD000000057889",
     "egbiz_PD000000057896",
     "egbiz_PD000000057900",
+    "egbiz_PD000000057927",
+    "egbiz_PD000000057928",
+    "egbiz_PD000000057933",
     "kocca_bbs_2012645",
     "kocca_bbs_2012757",
     "kocca_bbs_2012763",
@@ -311,6 +314,7 @@
     "kstartup_179906",
     "kstartup_179908",
     "kstartup_179909",
+    "kstartup_179910",
     "kstartup_179911",
     "kstartup_179914",
     "kstartup_179916",
@@ -345,11 +349,15 @@
     "kstartup_179971",
     "kstartup_179972",
     "kstartup_179975",
+    "kstartup_179976",
     "kstartup_179978",
     "kstartup_179983",
     "kstartup_179985",
     "kstartup_179986",
+    "kstartup_179987",
+    "kstartup_179993",
     "kstartup_179999",
-    "kstartup_180000"
+    "kstartup_180000",
+    "kstartup_180006"
   ]
 }
