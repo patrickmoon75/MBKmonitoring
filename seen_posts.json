@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-22T03:24:00.093610",
+  "updated_at": "2026-12-23T02:37:55.570728",
   "seen_ids": [
     "bizinfo_PBLN_000000000127709",
     "bizinfo_PBLN_000000000127721",
@@ -223,6 +223,7 @@
     "kocca_bbs_2012763",
     "kocca_bbs_2013004",
     "kocca_pims_326D00034010",
+    "kstartup_177970",
     "kstartup_178214",
     "kstartup_178445",
     "kstartup_178453",
@@ -388,6 +389,7 @@
     "kstartup_180005",
     "kstartup_180006",
     "kstartup_180012",
+    "kstartup_180017",
     "kstartup_180018"
   ]
 }
