@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-28 00:25:35",
+  "updated_at": "2026-12-28 00:28:05",
   "keywords": [
     "AI",
     "인공지능",
@@ -58,6 +58,12 @@
       "name": "나라장터",
       "list_url": "https://www.g2b.go.kr/",
       "base_url": "https://www.g2b.go.kr"
+    },
+    {
+      "enabled": true,
+      "name": "누리장터",
+      "list_url": "https://nuri.g2b.go.kr/",
+      "base_url": "https://nuri.g2b.go.kr"
     }
   ],
   "favorite_ids": [
