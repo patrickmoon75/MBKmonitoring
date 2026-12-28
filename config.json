@@ -51,6 +51,12 @@
       "name": "로봇산업진흥원",
       "list_url": "https://www.kiria.org/",
       "base_url": "https://www.kiria.org"
+    },
+    {
+      "enabled": true,
+      "name": "나라장터",
+      "list_url": "https://www.g2b.go.kr/",
+      "base_url": "https://www.g2b.go.kr"
     }
   ],
   "email": {
