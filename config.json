@@ -31,7 +31,7 @@
       "url": "https://www.bizinfo.go.kr/web/lay1/bbs/S1T122C128/AS/74/list.do"
     },
     "egbiz": {
-      "enabled": true,
+      "enabled": false,
       "name": "경기기업비서 (이지비즈)",
       "url": "https://www.egbiz.or.kr/sp/supportPrjCatList.do"
     },
