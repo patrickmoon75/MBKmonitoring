@@ -84,12 +84,6 @@
       "name": "나라장터",
       "list_url": "https://www.g2b.go.kr/",
       "base_url": "https://www.g2b.go.kr"
-    },
-    {
-      "enabled": true,
-      "name": "누리장터",
-      "list_url": "https://nuri.g2b.go.kr/",
-      "base_url": "https://nuri.g2b.go.kr"
     }
   ],
   "email": {
