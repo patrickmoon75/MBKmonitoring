@@ -1407,12 +1407,33 @@ def fetch_g2b(
         if isinstance(raw_items, dict):
             raw_items = [raw_items]
         if not raw_items:
+            if not last_error_msg and int(body.get("totalCount") or 0) > 0:
+                last_error_msg = f"items 비어있음(body_keys={list(body.keys())[:10]}, items_type={type(body.get('items')).__name__})"
             continue
 
+        sample_row_keys = None
         for row in raw_items:
-            ntce_no = str(row.get("bidNtceNo") or "").strip()
-            ntce_ord = str(row.get("bidNtceOrd") or "00").strip()
-            title = " ".join((row.get("bidNtceNm") or "").split())
+            if not isinstance(row, dict):
+                continue
+            if sample_row_keys is None:
+                sample_row_keys = list(row.keys())[:15]
+
+            ntce_no = str(
+                row.get("bidNtceNo") or row.get("bidPbancNo") or row.get("pbancNo") or ""
+            ).strip()
+            ntce_ord = str(
+                row.get("bidNtceOrd") or row.get("bidPbancOrd") or row.get("pbancOrd") or "00"
+            ).strip()
+            raw_title = (
+                row.get("bidNtceNm")
+                or row.get("bidPbancNm")
+                or row.get("pbancNm")
+                or row.get("pblancNm")
+                or row.get("prvtBidPbancNm")
+                or row.get("ntceNm")
+                or ""
+            )
+            title = " ".join(str(raw_title).split())
             if not title:
                 continue
 
@@ -1422,15 +1443,45 @@ def fetch_g2b(
                 continue
             seen_local.add(post_id)
 
-            reg_date = normalize_date_str(row.get("bidNtceDt", ""))
-            end_date = normalize_date_str(row.get("bidClseDt", ""))
+            reg_raw = (
+                row.get("bidNtceDt")
+                or row.get("bidPbancDt")
+                or row.get("pbancPstgDt")
+                or row.get("ntceDt")
+                or row.get("rgstDt")
+                or ""
+            )
+            end_raw = (
+                row.get("bidClseDt")
+                or row.get("bidEndDt")
+                or row.get("clseDt")
+                or row.get("opengDt")
+                or ""
+            )
+            reg_date = normalize_date_str(str(reg_raw))
+            end_date = normalize_date_str(str(end_raw))
             period = f"{reg_date} ~ {end_date}".strip(" ~") if (reg_date or end_date) else reg_date
-            org = (row.get("dminsttNm") or row.get("ntceInsttNm") or "").strip()
-            detail_url = (row.get("bidNtceDtlUrl") or row.get("bidNtceUrl") or "").strip()
+
+            org = str(
+                row.get("dminsttNm")
+                or row.get("ntceInsttNm")
+                or row.get("dmndInstNm")
+                or row.get("pbancInstNm")
+                or row.get("insttNm")
+                or row.get("aptNm")
+                or ""
+            ).strip()
+            detail_url = str(
+                row.get("bidNtceDtlUrl")
+                or row.get("bidNtceUrl")
+                or row.get("bidPbancDtlUrl")
+                or row.get("pbancUrl")
+                or ""
+            ).strip()
             if not detail_url:
                 detail_url = "https://nuri.g2b.go.kr/" if is_nuri else "https://www.g2b.go.kr/"
 
-            budget = row.get("asignBdgtAmt") or row.get("presmptPrce") or ""
+            budget = row.get("asignBdgtAmt") or row.get("presmptPrce") or row.get("bdgtAmt") or row.get("estmtPrce") or ""
             budget_str = f"배정예산/추정가격: {int(float(budget)):,}원" if str(budget).replace(".", "", 1).isdigit() else ""
             detail_parts = [
                 f"공고번호: {ntce_no}-{ntce_ord}" if ntce_no else "",
@@ -1438,7 +1489,7 @@ def fetch_g2b(
                 f"입찰방식: {row.get('bidMethdNm')}" if row.get("bidMethdNm") else "",
                 f"계약방법: {row.get('cntrctCnclsMthdNm')}" if row.get("cntrctCnclsMthdNm") else "",
                 budget_str,
-                f"입찰마감: {row.get('bidClseDt')}" if row.get("bidClseDt") else "",
+                f"입찰마감: {end_raw}" if end_raw else "",
             ]
             api_detail = " / ".join(p for p in detail_parts if p)
 
@@ -1452,6 +1503,8 @@ def fetch_g2b(
                 "url": detail_url,
                 "_api_detail_text": api_detail,
             })
+        if sample_row_keys and not items and not last_error_msg:
+            last_error_msg = f"필드 불일치(샘플키: {sample_row_keys})"
 
     if diagnostics is not None:
         if auth_failed and not items:
