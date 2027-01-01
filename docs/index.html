@@ -1282,7 +1282,7 @@
                 apiJson.items.forEach(it => { if (it && it.id) mergedMap.set(it.id, it); });
                 serverData.items = Array.from(mergedMap.values());
               }
-              if (Array.isArray(apiJson.custom_sites) && apiJson.custom_sites.length >= (serverData.custom_sites || []).length) {
+              if (Array.isArray(apiJson.custom_sites)) {
                 serverData.custom_sites = apiJson.custom_sites.filter(s => s.enabled !== false);
               }
               (apiJson.deleted_ids || []).forEach(id => serverDeletedIdsFromJson.add(id));
@@ -1330,7 +1330,7 @@
       }
 
       const localCustomSites = JSON.parse(localStorage.getItem("mbk_local_custom_sites") || "null");
-      if (localCustomSites && localCustomSites.length > serverData.custom_sites.length) {
+      if ((!serverData.custom_sites || serverData.custom_sites.length === 0) && Array.isArray(localCustomSites) && localCustomSites.length > 0) {
         serverData.custom_sites = localCustomSites;
       }
 

@@ -51,9 +51,33 @@
     },
     {
       "enabled": true,
-      "name": "로봇산업진흥원",
+      "name": "한국로봇산업진흥원",
       "list_url": "https://www.kiria.org/",
       "base_url": "https://www.kiria.org"
+    },
+    {
+      "enabled": true,
+      "name": "한국로봇융합연구원",
+      "list_url": "https://www.kiro.re.kr/default.asp",
+      "base_url": "https://www.kiro.re.kr"
+    },
+    {
+      "enabled": true,
+      "name": "NIPA",
+      "list_url": "https://www.nipa.kr/",
+      "base_url": "https://www.nipa.kr"
+    },
+    {
+      "enabled": true,
+      "name": "화성산업진흥원",
+      "list_url": "https://platform.hsbiz.or.kr/",
+      "base_url": "https://platform.hsbiz.or.kr"
+    },
+    {
+      "enabled": true,
+      "name": "화성중소기업지원센터",
+      "list_url": "https://bizcenter.hsbiz.or.kr/",
+      "base_url": "https://bizcenter.hsbiz.or.kr"
     },
     {
       "enabled": true,

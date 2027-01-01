@@ -13,7 +13,7 @@ import urllib.request
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from pathlib import Path
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from bs4 import BeautifulSoup
 
@@ -38,12 +38,18 @@ HEADERS = {
 }
 
 
-def fetch_text(url: str, data: bytes = None, extra_headers: Dict[str, str] = None, timeout: int = 15) -> str:
+def fetch_text(
+    url: str,
+    data: bytes = None,
+    extra_headers: Dict[str, str] = None,
+    timeout: int = 15,
+    method: str = None,
+) -> str:
     """지정한 URL에서 HTML 또는 JSON 텍스트를 가져옵니다."""
     headers = dict(HEADERS)
     if extra_headers:
         headers.update(extra_headers)
-    req = urllib.request.Request(url, data=data, headers=headers)
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
     with urllib.request.urlopen(req, context=SSL_CTX, timeout=timeout) as resp:
         raw = resp.read()
         for enc in ("utf-8", "euc-kr", "cp949"):
@@ -761,41 +767,548 @@ def fetch_kocca(max_pages: int = 3) -> List[Dict]:
     return items
 
 
-def _discover_board_urls(soup: BeautifulSoup, list_url: str) -> List[str]:
+def _discover_board_urls(soup: BeautifulSoup, list_url: str, _depth: int = 0) -> List[str]:
     """메인 홈페이지 URL이 입력된 경우 페이지 내 사업공고/공지사항 게시판 링크를 자동 탐색합니다."""
+    top_priority: List[str] = []
     high_priority: List[str] = []
     low_priority: List[str] = []
     seen = set()
 
-    for a_tag in soup.select("a[href]"):
+    # 단일 iframe 래퍼 페이지(예: NIPA 등)인 경우 내부 메인 페이지를 따라 들어가 탐색
+    a_tags = soup.select("a[href]")
+    if _depth == 0 and len(a_tags) < 3:
+        for iframe in soup.select("iframe[src]"):
+            src = (iframe.get("src") or "").strip()
+            if not src or src.startswith(("javascript:", "about:")):
+                continue
+            iframe_url = urllib.parse.urljoin(list_url, src)
+            if urllib.parse.urlparse(iframe_url).netloc == urllib.parse.urlparse(list_url).netloc:
+                try:
+                    inner_soup = BeautifulSoup(fetch_text(iframe_url, timeout=12), "html.parser")
+                    found_inner = _discover_board_urls(inner_soup, iframe_url, _depth=1)
+                    if found_inner:
+                        return found_inner
+                except Exception:
+                    pass
+
+    for a_tag in a_tags:
         href = (a_tag.get("href") or "").strip()
         if not href or href.startswith(("javascript:", "#", "mailto:", "tel:")):
             continue
         full_url = urllib.parse.urljoin(list_url, href)
         if urllib.parse.urlparse(full_url).netloc != urllib.parse.urlparse(list_url).netloc:
             continue
-        if full_url in seen or full_url == list_url:
+        # jsessionid 제거하여 중복 방지
+        clean_url = re.sub(r";jsessionid=[^?#]+", "", full_url, flags=re.IGNORECASE)
+        if clean_url in seen or clean_url == list_url:
             continue
 
         txt = " ".join(a_tag.get_text(" ", strip=True).split())
-        href_lower = href.lower()
+        href_lower = clean_url.lower()
+        is_intro_page = any(k in href_lower for k in ["intro.do", "intro.jsp", "intro.html"])
 
-        is_high = any(k in txt for k in ["사업공고", "모집공고", "지원사업", "입찰공고"]) or any(
-            k in href_lower for k in ["business/list", "biz/list", "announce/list", "sub0201"]
+        is_top = any(k in txt for k in ["사업공고", "모집공고", "입찰공고"]) or any(
+            k in href_lower for k in ["business/list", "businesslist", "biz/list", "announce/list", "alert/bus", "alert/bid"]
         )
-        is_low = any(k in txt for k in ["공지사항", "공고/공지", "알림마당", "새소식"]) or any(
-            k in href_lower for k in ["notice/list", "bbs/list", "board/list"]
+        is_high = (not is_intro_page) and (
+            any(k in txt for k in ["지원사업", "지원공고"]) or any(
+                k in href_lower for k in ["sub0201", "programs", "support/list"]
+            )
+        )
+        is_low = (not is_intro_page) and (
+            any(k in txt for k in ["공지사항", "공고/공지", "알림마당", "새소식"]) or any(
+                k in href_lower for k in ["notice/list", "notilist", "bbs/list", "board/list"]
+            )
         )
 
-        if is_high:
-            seen.add(full_url)
-            high_priority.append(full_url)
+        if is_top:
+            seen.add(clean_url)
+            top_priority.append(clean_url)
+        elif is_high:
+            seen.add(clean_url)
+            high_priority.append(clean_url)
         elif is_low:
-            seen.add(full_url)
-            low_priority.append(full_url)
+            seen.add(clean_url)
+            low_priority.append(clean_url)
 
-    discovered = (high_priority + low_priority)[:2]
+    discovered = (top_priority + high_priority + low_priority)[:2]
     return discovered
+
+
+def fetch_kiria(site_name: str = "한국로봇산업진흥원", max_pages: int = 3) -> List[Dict]:
+    """한국로봇산업진흥원(KIRIA) 사업공고 게시판 수집"""
+    items: List[Dict] = []
+    seen_local: Set[str] = set()
+
+    for page in range(1, max_pages + 1):
+        url = f"https://www.kiria.org/portal/info/portalInfoBusinessList.do?pageIndex={page}"
+        try:
+            html = fetch_text(url)
+            soup = BeautifulSoup(html, "html.parser")
+            rows = soup.select("table tbody tr")
+            if not rows:
+                break
+
+            for tr in rows:
+                tds = tr.select("td")
+                if len(tds) < 4:
+                    continue
+                a_el = tds[1].select_one("a")
+                if not a_el:
+                    continue
+
+                title = " ".join(a_el.get_text(" ", strip=True).split())
+                if not title:
+                    continue
+
+                href = (a_el.get("href") or "").strip()
+                m_code = re.search(r"fn_update\(['\"]([^'\"]+)['\"]\)", href)
+                if m_code:
+                    ibus_code = m_code.group(1)
+                    detail_url = (
+                        f"https://www.kiria.org/portal/info/portalInfoBusinessWrite.do"
+                        f"?mode=update&ibusCode={urllib.parse.quote(ibus_code)}"
+                    )
+                    post_id = f"kiria_{ibus_code}"
+                else:
+                    safe_id = re.sub(r"[^A-Za-z0-9가-힣_]", "", title)[:30]
+                    detail_url = urllib.parse.urljoin("https://www.kiria.org", href) if href and not href.startswith("javascript:") else url
+                    post_id = f"kiria_{safe_id}"
+
+                if post_id in seen_local:
+                    continue
+                seen_local.add(post_id)
+
+                period = " ".join(tds[2].get_text(" ", strip=True).split()) if len(tds) > 2 else ""
+                status = " ".join(tds[3].get_text(" ", strip=True).split()) if len(tds) > 3 else ""
+                reg_date = " ".join(tds[6].get_text(" ", strip=True).split()) if len(tds) > 6 else ""
+                if not reg_date:
+                    m_dt = re.search(r"20\d{2}[-./]\d{1,2}[-./]\d{1,2}", period)
+                    reg_date = m_dt.group(0) if m_dt else ""
+
+                agency = f"{site_name} ({status})" if status else site_name
+                items.append({
+                    "id": post_id,
+                    "site": site_name,
+                    "title": title,
+                    "agency": agency,
+                    "period": period or reg_date,
+                    "reg_date": reg_date,
+                    "url": detail_url,
+                })
+        except Exception as e:
+            print(f"[경고] {site_name} {page}페이지 수집 실패: {e}")
+            break
+
+    return items
+
+
+def fetch_nipa(site_name: str = "NIPA", max_pages: int = 3) -> List[Dict]:
+    """정보통신산업진흥원(NIPA) 사업공고 게시판 수집"""
+    items: List[Dict] = []
+    seen_local: Set[str] = set()
+
+    for page in range(1, max_pages + 1):
+        url = f"https://www.nipa.kr/home/2-2?curPage={page}"
+        try:
+            html = fetch_text(url)
+            soup = BeautifulSoup(html, "html.parser")
+            rows = soup.select("table tbody tr")
+            if not rows:
+                break
+
+            for tr in rows:
+                tds = tr.select("td")
+                if len(tds) < 4:
+                    continue
+                a_el = tr.select_one("a[href*='/home/2-2/']") or tds[2].select_one("a") or tds[1].select_one("a")
+                if not a_el:
+                    continue
+
+                title = " ".join(a_el.get_text(" ", strip=True).split())
+                if not title:
+                    continue
+
+                href = (a_el.get("href") or "").strip()
+                detail_url = urllib.parse.urljoin("https://www.nipa.kr", href)
+                m_id = re.search(r"/home/2-2/(\d+)", href)
+                post_id = f"nipa_{m_id.group(1)}" if m_id else f"nipa_{re.sub(r'[^A-Za-z0-9가-힣_]', '', title)[:30]}"
+                if post_id in seen_local:
+                    continue
+                seen_local.add(post_id)
+
+                dday_text = " ".join(tds[1].get_text(" ", strip=True).split()) if len(tds) > 1 else ""
+                reg_date = ""
+                for td in reversed(tds):
+                    m_dt = re.search(r"20\d{2}[-./]\d{1,2}[-./]\d{1,2}", td.get_text(" ", strip=True))
+                    if m_dt:
+                        reg_date = m_dt.group(0)
+                        break
+
+                agency = f"{site_name} ({dday_text})" if dday_text and dday_text != "-" else site_name
+                items.append({
+                    "id": post_id,
+                    "site": site_name,
+                    "title": title,
+                    "agency": agency,
+                    "period": reg_date,
+                    "reg_date": reg_date,
+                    "url": detail_url,
+                })
+        except Exception as e:
+            print(f"[경고] {site_name} {page}페이지 수집 실패: {e}")
+            break
+
+    return items
+
+
+def fetch_hsbiz_platform(site_name: str = "화성산업진흥원", max_pages: int = 3) -> List[Dict]:
+    """화성산업진흥원(화성시 기업지원 플랫폼, api.hsbiz.or.kr) JSON API 수집"""
+    items: List[Dict] = []
+    seen_local: Set[str] = set()
+
+    # 1) 화성시 자체 진행중/접수예정 지원사업 (GET /support/ing)
+    try:
+        res_text = fetch_text(
+            "https://api.hsbiz.or.kr/support/ing?type=bizName&value=&order=new&page=1&size=30&bizType="
+        )
+        data = json.loads(res_text)
+        for row in (data.get("data", {}) or {}).get("list", []) or []:
+            idx = row.get("suppBizIdx")
+            title = " ".join((row.get("bizName") or "").split())
+            if not idx or not title:
+                continue
+            post_id = f"hsbiz_ing_{idx}"
+            if post_id in seen_local:
+                continue
+            seen_local.add(post_id)
+
+            start_dt = normalize_date_str(row.get("reqDateStart", ""))
+            end_dt = normalize_date_str(row.get("reqDateEnd", ""))
+            reg_date = normalize_date_str(row.get("createDate", "")) or start_dt
+            period = f"{start_dt} ~ {end_dt}".strip(" ~") if (start_dt or end_dt) else reg_date
+            desc_html = row.get("bizDescription") or ""
+            desc_txt = " ".join(BeautifulSoup(desc_html, "html.parser").get_text(" ", strip=True).split())
+
+            items.append({
+                "id": post_id,
+                "site": site_name,
+                "title": title,
+                "agency": f"{site_name} (화성시 자체사업)",
+                "period": period,
+                "reg_date": reg_date,
+                "url": f"https://platform.hsbiz.or.kr/business/detail/N/{idx}",
+                "_api_detail_text": desc_txt or f"{title} (접수방법: {row.get('receiptMethod') or '온라인접수'}, 기간: {period})",
+            })
+    except Exception as e:
+        print(f"[경고] {site_name}(자체사업) 수집 실패: {e}")
+
+    # 2) 유관기관 지원사업 (PATCH /support/business)
+    try:
+        payload = json.dumps({
+            "bzType": "",
+            "jurisdiction": "",
+            "subject": "",
+            "reqEndYn": "N",
+            "visible": True,
+        }).encode("utf-8")
+        res_text = fetch_text(
+            "https://api.hsbiz.or.kr/support/business?page=1&size=30&sort=createDate",
+            data=payload,
+            extra_headers={"Content-Type": "application/json"},
+            method="PATCH",
+        )
+        data = json.loads(res_text)
+        for row in (data.get("data", {}) or {}).get("content", []) or []:
+            biz_id = row.get("id")
+            title = " ".join((row.get("subject") or "").split())
+            if not biz_id or not title:
+                continue
+            post_id = f"hsbiz_biz_{biz_id}"
+            if post_id in seen_local:
+                continue
+            seen_local.add(post_id)
+
+            start_dt = normalize_date_str(row.get("reqStartDate", ""))
+            end_dt = normalize_date_str(row.get("reqEndDate", ""))
+            reg_date = normalize_date_str(row.get("createDate", "")) or start_dt
+            period = f"{start_dt} ~ {end_dt}".strip(" ~") if (start_dt or end_dt) else reg_date
+            org = (row.get("jurisdiction") or "").replace("|", " ").strip()
+            detail_url = (row.get("url") or "").strip() or f"https://platform.hsbiz.or.kr/business/detail/B/{biz_id}"
+            content_txt = " ".join(BeautifulSoup(row.get("content") or "", "html.parser").get_text(" ", strip=True).split())
+
+            items.append({
+                "id": post_id,
+                "site": site_name,
+                "title": title,
+                "agency": f"{site_name} ({org})" if org else site_name,
+                "period": period,
+                "reg_date": reg_date,
+                "url": detail_url,
+                "_api_detail_text": content_txt,
+            })
+    except Exception as e:
+        print(f"[경고] {site_name}(연계사업) 수집 실패: {e}")
+
+    # 3) 외부 지원사업 최신 목록 (PATCH /support/external)
+    ext_pages = min(max_pages, 2)
+    for page in range(1, ext_pages + 1):
+        try:
+            payload = json.dumps({
+                "suppType": "",
+                "subject": "",
+                "content": "",
+                "reqEndYn": "N",
+                "visible": True,
+            }).encode("utf-8")
+            res_text = fetch_text(
+                f"https://api.hsbiz.or.kr/support/external?page={page}&size=30&sort=createDate",
+                data=payload,
+                extra_headers={"Content-Type": "application/json"},
+                method="PATCH",
+            )
+            data = json.loads(res_text)
+            rows = (data.get("data", {}) or {}).get("content", []) or []
+            if not rows:
+                break
+            for row in rows:
+                ext_id = row.get("id")
+                title = " ".join((row.get("subject") or "").split())
+                if not ext_id or not title:
+                    continue
+                post_id = f"hsbiz_ext_{ext_id}"
+                if post_id in seen_local:
+                    continue
+                seen_local.add(post_id)
+
+                start_dt = normalize_date_str(row.get("reqStartDate", ""))
+                end_dt = normalize_date_str(row.get("reqEndDate", ""))
+                reg_date = normalize_date_str(row.get("createDate", "")) or start_dt
+                period = f"{start_dt} ~ {end_dt}".strip(" ~") if (start_dt or end_dt) else reg_date
+                org = (row.get("jurisdiction") or "").replace("|", " ").strip()
+                supp_type = (row.get("suppType") or "").strip()
+                agency_extra = " · ".join(x for x in [org, supp_type] if x)
+                detail_url = (row.get("url") or "").strip() or f"https://platform.hsbiz.or.kr/business/detail/E/{ext_id}"
+                content_txt = " ".join(BeautifulSoup(row.get("content") or "", "html.parser").get_text(" ", strip=True).split())
+
+                items.append({
+                    "id": post_id,
+                    "site": site_name,
+                    "title": title,
+                    "agency": f"{site_name} ({agency_extra})" if agency_extra else site_name,
+                    "period": period,
+                    "reg_date": reg_date,
+                    "url": detail_url,
+                    "_api_detail_text": content_txt,
+                })
+        except Exception as e:
+            print(f"[경고] {site_name}(외부지원 {page}페이지) 수집 실패: {e}")
+            break
+
+    return items
+
+
+def fetch_hsbiz_bizcenter(site_name: str = "화성중소기업지원센터", max_pages: int = 3) -> List[Dict]:
+    """화성특례시 중소기업지원센터(bizcenter.hsbiz.or.kr) JSON API 수집"""
+    items: List[Dict] = []
+    seen_local: Set[str] = set()
+
+    # 1) 지원사업 목록 API (/api/programs)
+    try:
+        res_text = fetch_text("https://bizcenter.hsbiz.or.kr/api/programs")
+        data = json.loads(res_text)
+        prog_list = data.get("data", []) or []
+        limit = max(60, 30 * max_pages)
+        count_added = 0
+
+        for row in prog_list:
+            status = (row.get("status") or "").strip()
+            scope = (row.get("scope") or "").strip()
+            # 마감된 외부 공고는 제외 (화성시 자체 공고는 우선 포함)
+            if scope != "화성시" and status in ("마감", "접수마감", "종료"):
+                continue
+
+            prog_id = str(row.get("id") or "").strip()
+            title = " ".join((row.get("title") or "").split())
+            if not prog_id or not title:
+                continue
+            post_id = f"hsbizcenter_{prog_id}"
+            if post_id in seen_local:
+                continue
+            seen_local.add(post_id)
+
+            period = (row.get("period") or "").strip()
+            s_dt, _, _ = extract_post_dates(period, "")
+            reg_date = s_dt
+            org = (row.get("org") or "").strip()
+            ptype = (row.get("type") or "").strip()
+            agency_extra = " · ".join(x for x in [org, ptype] if x)
+            detail_url = (row.get("sourceUrl") or "").strip() or f"https://bizcenter.hsbiz.or.kr/programs/{prog_id}"
+
+            desc_parts = [
+                (row.get("summary") or "").strip(),
+                (row.get("description") or "").strip(),
+                f"지원대상: {row.get('target')}" if row.get("target") else "",
+                f"접수방법: {row.get('channel')}" if row.get("channel") else "",
+            ]
+            api_detail = " ".join(p for p in desc_parts if p).strip()
+
+            items.append({
+                "id": post_id,
+                "site": site_name,
+                "title": title,
+                "agency": f"{site_name} ({agency_extra})" if agency_extra else site_name,
+                "period": period or reg_date,
+                "reg_date": reg_date,
+                "url": detail_url,
+                "_api_detail_text": api_detail,
+            })
+            count_added += 1
+            if count_added >= limit:
+                break
+    except Exception as e:
+        print(f"[경고] {site_name}(지원사업) 수집 실패: {e}")
+
+    # 2) 센터 공지사항 API (/api/boards/notice)
+    try:
+        res_text = fetch_text("https://bizcenter.hsbiz.or.kr/api/boards/notice")
+        data = json.loads(res_text)
+        notice_items = (data.get("data", {}) or {}).get("items", []) or []
+        for row in notice_items:
+            nid = row.get("id")
+            title = " ".join((row.get("title") or "").split())
+            if not nid or not title:
+                continue
+            post_id = f"hsbizcenter_notice_{nid}"
+            if post_id in seen_local:
+                continue
+            seen_local.add(post_id)
+
+            reg_date = normalize_date_str(row.get("createdAt", ""))
+            rel_url = (row.get("url") or "").strip()
+            detail_url = urllib.parse.urljoin("https://bizcenter.hsbiz.or.kr", rel_url) if rel_url else "https://bizcenter.hsbiz.or.kr/notice"
+
+            items.append({
+                "id": post_id,
+                "site": site_name,
+                "title": title,
+                "agency": f"{site_name} (공지사항)",
+                "period": reg_date,
+                "reg_date": reg_date,
+                "url": detail_url,
+            })
+    except Exception as e:
+        print(f"[경고] {site_name}(공지사항) 수집 실패: {e}")
+
+    return items
+
+
+def fetch_g2b(site_name: str = "나라장터", is_nuri: bool = False, max_pages: int = 3) -> List[Dict]:
+    """
+    나라장터(g2b.go.kr) 및 누리장터(nuri.g2b.go.kr) 입찰공고 수집.
+    차세대 나라장터/누리장터는 WebSquare SPA 구조로, 공공데이터포털(data.go.kr) 공식 OpenAPI를 사용합니다.
+    환경변수 DATA_GO_KR_API_KEY (또는 G2B_API_KEY)가 설정되어 있어야 동작합니다.
+    """
+    api_key = (os.environ.get("DATA_GO_KR_API_KEY") or os.environ.get("G2B_API_KEY") or "").strip()
+    if not api_key:
+        print(
+            f"[안내] {site_name}: 차세대 조달청 시스템은 공공데이터포털 OpenAPI 키(DATA_GO_KR_API_KEY) 설정 시 수집됩니다."
+        )
+        return []
+
+    items: List[Dict] = []
+    seen_local: Set[str] = set()
+
+    today = datetime.date.today()
+    # 공공데이터포털 나라장터/누리장터 API 최대 7일 조회 제한 준수
+    start_dt = today - datetime.timedelta(days=6)
+    bgn_dt_str = start_dt.strftime("%Y%m%d0000")
+    end_dt_str = today.strftime("%Y%m%d2359")
+
+    # ServiceKey가 이미 URL 인코딩되어 있는지 여부 처리
+    encoded_key = api_key if "%" in api_key else urllib.parse.quote(api_key, safe="")
+
+    if is_nuri:
+        endpoints = [
+            ("민간용역", "https://apis.data.go.kr/1230000/ao/PrvtBidNtceService/getPrvtBidPblancListInfoServc"),
+        ]
+    else:
+        endpoints = [
+            ("용역", "https://apis.data.go.kr/1230000/ad/BidPublicInfoService/getBidPblancListInfoServc"),
+            ("물품", "https://apis.data.go.kr/1230000/ad/BidPublicInfoService/getBidPblancListInfoThng"),
+        ]
+
+    for cat_label, base_ep in endpoints:
+        for page in range(1, min(max_pages, 2) + 1):
+            qs = (
+                f"ServiceKey={encoded_key}&inqryDiv=1&type=json"
+                f"&inqryBgnDt={bgn_dt_str}&inqryEndDt={end_dt_str}"
+                f"&pageNo={page}&numOfRows=100"
+            )
+            url = f"{base_ep}?{qs}"
+            try:
+                res_text = fetch_text(url, timeout=15)
+                data = json.loads(res_text)
+                body = (data.get("response", {}) or {}).get("body", {}) or {}
+                raw_items = body.get("items", [])
+                if isinstance(raw_items, dict):
+                    raw_items = raw_items.get("item", [])
+                if isinstance(raw_items, dict):
+                    raw_items = [raw_items]
+                if not raw_items:
+                    break
+
+                for row in raw_items:
+                    ntce_no = str(row.get("bidNtceNo") or "").strip()
+                    ntce_ord = str(row.get("bidNtceOrd") or "00").strip()
+                    title = " ".join((row.get("bidNtceNm") or "").split())
+                    if not title:
+                        continue
+
+                    prefix = "nuri" if is_nuri else "g2b"
+                    post_id = f"{prefix}_{ntce_no}_{ntce_ord}" if ntce_no else f"{prefix}_{re.sub(r'[^A-Za-z0-9가-힣_]', '', title)[:30]}"
+                    if post_id in seen_local:
+                        continue
+                    seen_local.add(post_id)
+
+                    reg_date = normalize_date_str(row.get("bidNtceDt", ""))
+                    end_date = normalize_date_str(row.get("bidClseDt", ""))
+                    period = f"{reg_date} ~ {end_date}".strip(" ~") if (reg_date or end_date) else reg_date
+                    org = (row.get("dminsttNm") or row.get("ntceInsttNm") or "").strip()
+                    detail_url = (row.get("bidNtceDtlUrl") or row.get("bidNtceUrl") or "").strip()
+                    if not detail_url:
+                        detail_url = "https://nuri.g2b.go.kr/" if is_nuri else "https://www.g2b.go.kr/"
+
+                    budget = row.get("asignBdgtAmt") or row.get("presmptPrce") or ""
+                    budget_str = f"배정예산/추정가격: {int(float(budget)):,}원" if str(budget).replace(".", "", 1).isdigit() else ""
+                    detail_parts = [
+                        f"공고번호: {ntce_no}-{ntce_ord}" if ntce_no else "",
+                        f"수요기관: {org}" if org else "",
+                        f"입찰방식: {row.get('bidMethdNm')}" if row.get("bidMethdNm") else "",
+                        f"계약방법: {row.get('cntrctCnclsMthdNm')}" if row.get("cntrctCnclsMthdNm") else "",
+                        budget_str,
+                        f"입찰마감: {row.get('bidClseDt')}" if row.get("bidClseDt") else "",
+                    ]
+                    api_detail = " / ".join(p for p in detail_parts if p)
+
+                    items.append({
+                        "id": post_id,
+                        "site": site_name,
+                        "title": title,
+                        "agency": f"{org} ({cat_label})" if org else f"{site_name} ({cat_label})",
+                        "period": period,
+                        "reg_date": reg_date,
+                        "url": detail_url,
+                        "_api_detail_text": api_detail,
+                    })
+
+                if len(raw_items) < 100:
+                    break
+            except Exception as e:
+                print(f"[경고] {site_name}({cat_label} {page}페이지) OpenAPI 수집 실패: {e}")
+                break
+
+    return items
 
 
 def _select_board_rows(soup: BeautifulSoup, row_sel: str = "") -> List:
@@ -815,13 +1328,28 @@ def _select_board_rows(soup: BeautifulSoup, row_sel: str = "") -> List:
     return []
 
 
-def fetch_custom_site(site_cfg: Dict) -> List[Dict]:
-    """사용자가 추가한 커스텀 검색 사이트 수집 (메인 URL 입력 시 게시판 자동 탐색 지원)."""
+def fetch_custom_site(site_cfg: Dict, max_pages: int = 3) -> List[Dict]:
+    """사용자가 추가한 커스텀 검색 사이트 수집 (전용 수집기 자동 연동 + 메인 URL 게시판 자동 탐색 지원)."""
     items = []
     name = site_cfg.get("name", "추가 사이트")
     list_url = site_cfg.get("list_url") or site_cfg.get("url", "")
     if not list_url:
         return items
+
+    # 도메인별 전용 수집기 자동 라우팅 (CSR/SPA/iframe/JS 링크 등 범용 크롤러 한계 해결)
+    host = urllib.parse.urlparse(list_url).netloc.lower()
+    if "kiria.org" in host:
+        return fetch_kiria(name, max_pages=max_pages)
+    if "nipa.kr" in host:
+        return fetch_nipa(name, max_pages=max_pages)
+    if "platform.hsbiz.or.kr" in host:
+        return fetch_hsbiz_platform(name, max_pages=max_pages)
+    if "bizcenter.hsbiz.or.kr" in host:
+        return fetch_hsbiz_bizcenter(name, max_pages=max_pages)
+    if "nuri.g2b.go.kr" in host:
+        return fetch_g2b(name, is_nuri=True, max_pages=max_pages)
+    if host.endswith("g2b.go.kr"):
+        return fetch_g2b(name, is_nuri=False, max_pages=max_pages)
 
     row_sel = site_cfg.get("row_selector", "")
     title_sel = site_cfg.get("title_selector", "")
@@ -1363,7 +1891,7 @@ def main():
 
     for c_site in config.get("custom_sites", []):
         if c_site.get("enabled", False):
-            posts = fetch_custom_site(c_site)
+            posts = fetch_custom_site(c_site, max_pages=max_pages)
             print(f"- {c_site.get('name')} 수집: {len(posts)}건")
             all_posts.extend(posts)
 
@@ -1480,9 +2008,26 @@ def main():
 
     if posts_needing_summary:
         print(f"- 공고 상세 개요(사업내용·지원수·기업당 지원금) 및 AI 분석용 본문 추출 중 ({len(posts_needing_summary)}건)...")
+
+        def _resolve_post_detail(post_obj: Dict) -> Tuple[str, str, Dict[str, str]]:
+            api_detail = (post_obj.get("_api_detail_text") or "").strip()
+            p_url = post_obj.get("url", "")
+            # SPA(CSR) 상세 페이지는 HTML 크롤링이 불가하므로 API에서 받은 본문을 우선 사용
+            is_spa_url = any(d in p_url for d in ("platform.hsbiz.or.kr", "bizcenter.hsbiz.or.kr", "g2b.go.kr"))
+            if api_detail and (is_spa_url or len(api_detail) >= 60):
+                info = extract_structured_info(api_detail, api_detail, title=post_obj.get("title", ""))
+                return info["summary"], api_detail[:3000].rstrip(), info
+            summary_txt, detail_txt, info = fetch_post_summary_and_detail(
+                p_url, post_obj.get("site", ""), post_obj.get("title", "")
+            )
+            if api_detail and ("불러오지 못했습니다" in summary_txt or "첨부파일(HWP/PDF)" in summary_txt or len(detail_txt) < 30):
+                info = extract_structured_info(api_detail, api_detail, title=post_obj.get("title", ""))
+                return info["summary"], api_detail[:3000].rstrip(), info
+            return summary_txt, detail_txt, info
+
         with ThreadPoolExecutor(max_workers=8) as executor:
             futures = [
-                (p, executor.submit(fetch_post_summary_and_detail, p["url"], p["site"], p.get("title", "")))
+                (p, executor.submit(_resolve_post_detail, p))
                 for p in posts_needing_summary
             ]
             for p, fut in futures:
@@ -1531,6 +2076,7 @@ def main():
     )
     all_stored_items = all_stored_items[:500]
     for it in all_stored_items:
+        it.pop("_api_detail_text", None)
         if it.get("id") in deleted_ids and len(it.get("detail_text", "")) > 400:
             it["detail_text"] = it.get("summary") or it["detail_text"][:400]
     active_items_list = [item for item in all_stored_items if item.get("id") not in deleted_ids]
