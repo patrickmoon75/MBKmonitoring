@@ -1,5 +1,5 @@
 {
-  "updated_at": "2027-01-01 06:13:09",
+  "updated_at": "2027-01-01 06:13:21",
   "keywords": [
     "AI",
     "인공지능",
@@ -81,6 +81,7 @@
     }
   ],
   "favorite_ids": [
+    "bizinfo_PBLN_000000000128526",
     "bizinfo_PBLN_000000000128493",
     "bizinfo_PBLN_000000000128359",
     "egbiz_PD000000057954",
