@@ -1261,10 +1261,10 @@ def fetch_g2b(
         ]
         search_kws = [""]
     else:
-        # 나라장터는 공고량이 방대하므로 키워드 직접 검색 오퍼레이션(*PPSSrch, bidNtceNm) 사용
+        # 나라장터 최신(02) 입찰공고정보서비스 - 공고량이 방대하므로 키워드 직접 검색 오퍼레이션(*PPSSrch02, bidNtceNm) 사용
         endpoints = [
-            ("용역", "https://apis.data.go.kr/1230000/ad/BidPublicInfoService/getBidPblancListInfoServcPPSSrch"),
-            ("물품", "https://apis.data.go.kr/1230000/ad/BidPublicInfoService/getBidPblancListInfoThngPPSSrch"),
+            ("용역", "https://apis.data.go.kr/1230000/ad/BidPublicInfoService02/getBidPblancListInfoServcPPSSrch02"),
+            ("물품", "https://apis.data.go.kr/1230000/ad/BidPublicInfoService02/getBidPblancListInfoThngPPSSrch02"),
         ]
         search_kws = [kw.strip() for kw in (keywords or []) if kw and kw.strip()]
         if not search_kws:
