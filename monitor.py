@@ -1245,26 +1245,30 @@ def fetch_g2b(
     active_key = key_candidates[0]
 
     today = datetime.date.today()
-    # 7일 단위 2구간 (최근 14일) - 연휴/주말에도 진행중 입찰공고 누락 방지
+    # 7일 단위 구간 (공공데이터포털 최대 7일 조회 제한 준수)
     date_windows = [
         (today - datetime.timedelta(days=6), today),
         (today - datetime.timedelta(days=13), today - datetime.timedelta(days=7)),
     ]
 
     if is_nuri:
+        # 누리장터는 민간 공고 건수가 적어 4개 업무 전체 목록을 빠르게 전수 조회(총 4~8회) 후 로컬 키워드 필터링 (PPSSrch 타임아웃 방지)
         endpoints = [
-            ("민간용역", "https://apis.data.go.kr/1230000/ao/PrvtBidNtceService/getPrvtBidPblancListInfoServcPPSSrch"),
-            ("민간물품", "https://apis.data.go.kr/1230000/ao/PrvtBidNtceService/getPrvtBidPblancListInfoThngPPSSrch"),
+            ("민간용역", "https://apis.data.go.kr/1230000/ao/PrvtBidNtceService/getPrvtBidPblancListInfoServc"),
+            ("민간물품", "https://apis.data.go.kr/1230000/ao/PrvtBidNtceService/getPrvtBidPblancListInfoThng"),
+            ("민간공사", "https://apis.data.go.kr/1230000/ao/PrvtBidNtceService/getPrvtBidPblancListInfoCnstwk"),
+            ("민간기타", "https://apis.data.go.kr/1230000/ao/PrvtBidNtceService/getPrvtBidPblancListInfoEtc"),
         ]
+        search_kws = [""]
     else:
+        # 나라장터는 공고량이 방대하므로 키워드 직접 검색 오퍼레이션(*PPSSrch, bidNtceNm) 사용
         endpoints = [
             ("용역", "https://apis.data.go.kr/1230000/ad/BidPublicInfoService/getBidPblancListInfoServcPPSSrch"),
             ("물품", "https://apis.data.go.kr/1230000/ad/BidPublicInfoService/getBidPblancListInfoThngPPSSrch"),
         ]
-
-    search_kws = [kw.strip() for kw in (keywords or []) if kw and kw.strip()]
-    if not search_kws:
-        search_kws = [""]
+        search_kws = [kw.strip() for kw in (keywords or []) if kw and kw.strip()]
+        if not search_kws:
+            search_kws = [""]
 
     def _call_openapi(base_ep: str, params_qs: str) -> Tuple[Optional[Dict], str]:
         nonlocal active_key
@@ -1274,7 +1278,7 @@ def fetch_g2b(
             full_url = f"{base_ep}?serviceKey={cand_key}&{params_qs}"
             req = urllib.request.Request(full_url, headers=dict(HEADERS))
             try:
-                with urllib.request.urlopen(req, context=SSL_CTX, timeout=8) as resp:
+                with urllib.request.urlopen(req, context=SSL_CTX, timeout=20) as resp:
                     raw_text = resp.read().decode("utf-8", errors="ignore")
                 try:
                     parsed = json.loads(raw_text)
@@ -1323,19 +1327,21 @@ def fetch_g2b(
                 return None, last_err
         return None, last_err
 
-    # 1) 먼저 첫 번째 요청 1건으로 인증키·네트워크 정상 여부를 빠르게 사전 검증 (장애 시 88회 대기 방지)
+    rows_per_call = 100 if is_nuri else 50
+
+    # 1) 먼저 첫 번째 요청 1건으로 인증키·네트워크 정상 여부를 빠르게 사전 검증
     first_cat, first_ep = endpoints[0]
     first_kw = search_kws[0]
     first_w_start, first_w_end = date_windows[0]
     probe_qs = (
         f"inqryDiv=1&type=json"
         f"&inqryBgnDt={first_w_start.strftime('%Y%m%d0000')}&inqryEndDt={first_w_end.strftime('%Y%m%d2359')}"
-        f"{('&bidNtceNm=' + urllib.parse.quote(first_kw)) if first_kw else ''}&pageNo=1&numOfRows=50"
+        f"{('&bidNtceNm=' + urllib.parse.quote(first_kw)) if first_kw else ''}&pageNo=1&numOfRows={rows_per_call}"
     )
     probe_data, probe_err = _call_openapi(first_ep, probe_qs)
     if probe_err and any(
         code in probe_err
-        for code in ("HTTP 401", "HTTP 403", "SERVICE_KEY", "등록되지 않은", "NO_OPENAPI_SERVICE", "timed out", "TimeoutError", "URLError")
+        for code in ("HTTP 401", "HTTP 403", "SERVICE_KEY", "등록되지 않은", "NO_OPENAPI_SERVICE")
     ):
         err_full = f"[{first_cat}/{first_kw or '전체'}] {probe_err}"
         print(f"[경고] {site_name} 사전 검증 실패: {err_full}")
@@ -1343,7 +1349,7 @@ def fetch_g2b(
             diagnostics[site_name] = f"오류: {err_full}"
         return []
 
-    # 2) 나머지 요청 목록 구성 후 병렬 실행 (max_workers=4, 총 15~25초 내 완료)
+    # 2) 나머지 요청 목록 구성 후 병렬 실행 (max_workers=2로 공공데이터포털 부하·타임아웃 방지)
     tasks: List[Tuple[str, str, str, str]] = []
     for cat_label, base_ep in endpoints:
         for kw in search_kws:
@@ -1352,7 +1358,7 @@ def fetch_g2b(
                 qs = (
                     f"inqryDiv=1&type=json"
                     f"&inqryBgnDt={w_start.strftime('%Y%m%d0000')}&inqryEndDt={w_end.strftime('%Y%m%d2359')}"
-                    f"{kw_param}&pageNo=1&numOfRows=50"
+                    f"{kw_param}&pageNo=1&numOfRows={rows_per_call}"
                 )
                 if base_ep == first_ep and qs == probe_qs:
                     continue
@@ -1363,7 +1369,7 @@ def fetch_g2b(
     ]
 
     if tasks:
-        with ThreadPoolExecutor(max_workers=4) as executor:
+        with ThreadPoolExecutor(max_workers=2) as executor:
             futs = [
                 (cat_label, kw, executor.submit(_call_openapi, base_ep, qs))
                 for cat_label, kw, base_ep, qs in tasks
@@ -1378,6 +1384,7 @@ def fetch_g2b(
     auth_failed = False
     last_error_msg = ""
     api_calls = len(results_list)
+    total_reported = 0
 
     for cat_label, kw, data, err_msg in results_list:
         if err_msg:
@@ -1390,6 +1397,10 @@ def fetch_g2b(
             continue
 
         body = (data.get("response", {}) or {}).get("body", {}) or {}
+        try:
+            total_reported += int(body.get("totalCount") or 0)
+        except Exception:
+            pass
         raw_items = body.get("items", [])
         if isinstance(raw_items, dict):
             raw_items = raw_items.get("item", [])
@@ -1446,11 +1457,11 @@ def fetch_g2b(
         if auth_failed and not items:
             diagnostics[site_name] = f"오류: {last_error_msg}"
         elif items:
-            diagnostics[site_name] = f"정상 ({len(items)}건 수집, {api_calls}회 조회)"
+            diagnostics[site_name] = f"정상 ({len(items)}건 수집 / API 총건수 {total_reported}건, {api_calls}회 조회)"
         elif last_error_msg:
-            diagnostics[site_name] = f"0건 (마지막 오류: {last_error_msg})"
+            diagnostics[site_name] = f"0건 (API 총건수 {total_reported}건, 마지막 오류: {last_error_msg})"
         else:
-            diagnostics[site_name] = f"정상 응답 (최근 14일 내 키워드 매칭 0건, {api_calls}회 조회)"
+            diagnostics[site_name] = f"정상 응답 (최근 14일 API 총건수 {total_reported}건 / 키워드 매칭 0건, {api_calls}회 조회)"
 
     return items
 
