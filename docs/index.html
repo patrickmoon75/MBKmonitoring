@@ -1299,6 +1299,9 @@
                 apiJson.items.forEach(it => { if (it && it.id) mergedMap.set(it.id, it); });
                 serverData.items = Array.from(mergedMap.values());
               }
+              if (apiJson.sites && typeof apiJson.sites === "object") {
+                serverData.sites = apiJson.sites;
+              }
               if (Array.isArray(apiJson.custom_sites)) {
                 serverData.custom_sites = apiJson.custom_sites.filter(s => s.enabled !== false);
               }
@@ -1422,17 +1425,22 @@
       document.getElementById("statusText").innerHTML =
         `마지막 서버 업데이트: <strong>${serverData.updated_at || '방금 전'}</strong> | 진행중 공고: <strong>${activeCount}건</strong> (⭐ 관심 <strong>${favActiveCount}건</strong>) | 삭제(제외)함: <strong>${delItemsCount}건</strong> (기간만료 자동이동 ${expiredDelCount}건)`;
 
-      const setTabHtml = (id, html) => {
+      const setTabHtml = (id, html, visible = true) => {
         const el = document.getElementById(id);
-        if (el) el.innerHTML = html;
+        if (el) {
+          el.innerHTML = html;
+          el.style.display = visible ? "" : "none";
+        }
       };
-      setTabHtml("tab_ALL", `전체 보기 (${activeCount})`);
-      setTabHtml("favTabBtn", `⭐ 관심공고 (${favActiveCount})`);
-      setTabHtml("tab_KStartup", `K-Startup (${kstartupCount})`);
-      setTabHtml("tab_Bizinfo", `기업마당 (${bizinfoCount})`);
-      setTabHtml("tab_Egbiz", `경기기업비서 (${egbizCount})`);
-      setTabHtml("tab_Kocca", `한국콘텐츠진흥원 (${koccaCount})`);
-      setTabHtml("deletedTabBtn", `🗑️ 삭제(제외)함 (${delItemsCount})`);
+      const isDefaultSiteEnabled = (key) => !(serverData.sites && serverData.sites[key] && serverData.sites[key].enabled === false);
+
+      setTabHtml("tab_ALL", `전체 보기 (${activeCount})`, true);
+      setTabHtml("favTabBtn", `⭐ 관심공고 (${favActiveCount})`, true);
+      setTabHtml("tab_KStartup", `K-Startup (${kstartupCount})`, isDefaultSiteEnabled("kstartup"));
+      setTabHtml("tab_Bizinfo", `기업마당 (${bizinfoCount})`, isDefaultSiteEnabled("bizinfo"));
+      setTabHtml("tab_Egbiz", `경기기업비서 (${egbizCount})`, isDefaultSiteEnabled("egbiz"));
+      setTabHtml("tab_Kocca", `한국콘텐츠진흥원 (${koccaCount})`, isDefaultSiteEnabled("kocca"));
+      setTabHtml("deletedTabBtn", `🗑️ 삭제(제외)함 (${delItemsCount})`, true);
 
       // 추가된 커스텀 검색 사이트 탭 동적 렌더링
       const tabsContainer = document.getElementById("siteTabs");
@@ -1534,20 +1542,24 @@
       exBox.appendChild(exAddGroup);
     }
 
+    const DEFAULT_SITES_META = [
+      { key: "kstartup", label: "K-Startup", filterName: "K-Startup", host: "k-startup.go.kr", name: "K-Startup (창업지원포털)", url: "https://www.k-startup.go.kr/web/contents/bizpbanc-ongoing.do" },
+      { key: "bizinfo", label: "기업마당", filterName: "기업마당", host: "bizinfo.go.kr", name: "기업마당 (Bizinfo)", url: "https://www.bizinfo.go.kr/web/lay1/bbs/S1T122C128/AS/74/list.do" },
+      { key: "egbiz", label: "경기기업비서", filterName: "경기기업비서(이지비즈)", host: "egbiz.or.kr", name: "경기기업비서 (이지비즈)", url: "https://www.egbiz.or.kr/sp/supportPrjCatList.do" },
+      { key: "kocca", label: "한국콘텐츠진흥원", filterName: "한국콘텐츠진흥원(KOCCA)", host: "kocca.kr", name: "한국콘텐츠진흥원 (KOCCA)", url: "https://www.kocca.kr/kocca/pims/list.do?menuNo=204104" }
+    ];
+
     function renderSites() {
       const box = document.getElementById("siteContainer");
       box.innerHTML = "";
 
-      const defaultNames = [
-        { label: "K-Startup", url: "https://www.k-startup.go.kr/" },
-        { label: "기업마당", url: "https://www.bizinfo.go.kr/" },
-        { label: "경기기업비서", url: "https://www.egbiz.or.kr/" },
-        { label: "한국콘텐츠진흥원", url: "https://www.kocca.kr/" }
-      ];
-      defaultNames.forEach(s => {
+      DEFAULT_SITES_META.forEach(s => {
+        const siteCfg = (serverData.sites && serverData.sites[s.key]) || null;
+        if (siteCfg && siteCfg.enabled === false) return;
+        const linkUrl = (siteCfg && siteCfg.url) || s.url;
         const span = document.createElement("span");
         span.className = "kw-chip site";
-        span.innerHTML = `✅ <a href="${s.url}" target="_blank" style="color:inherit;text-decoration:none;">${s.label}</a>`;
+        span.innerHTML = `🌐 <a href="${linkUrl}" target="_blank" style="color:inherit;text-decoration:none;">${s.label}</a> <button onclick="removeDefaultSite('${s.key}')" title="사이트 삭제">×</button>`;
         box.appendChild(span);
       });
 
@@ -1558,6 +1570,27 @@
         span.innerHTML = `🌐 <a href="${s.list_url}" target="_blank" style="color:inherit;text-decoration:none;">${s.name}</a> <button onclick="removeCustomSite(${idx})" title="사이트 삭제">×</button>`;
         box.appendChild(span);
       });
+    }
+
+    function removeDefaultSite(key) {
+      const meta = DEFAULT_SITES_META.find(s => s.key === key);
+      if (!meta) return;
+      if (!serverData.sites || typeof serverData.sites !== "object") {
+        serverData.sites = {};
+      }
+      serverData.sites[key] = {
+        ...(serverData.sites[key] || { name: meta.name, url: meta.url }),
+        enabled: false
+      };
+      if (currentSiteFilter === meta.filterName) {
+        currentSiteFilter = "ALL";
+      }
+      markChanged(true);
+      renderSites();
+      updateHeaderStatus();
+      renderTable();
+      showToast(`'${meta.label}'가 목록에서 제거되었습니다.`);
+      scheduleGitHubSync(true, true);
     }
 
     async function addCustomSite() {
@@ -1576,21 +1609,38 @@
       }
 
       let originUrl = url;
-      try { originUrl = new URL(url).origin; } catch (e) {}
+      let hostLower = "";
+      try {
+        const parsed = new URL(url);
+        originUrl = parsed.origin;
+        hostLower = parsed.hostname.toLowerCase();
+      } catch (e) {}
 
-      // 이미 동일 이름 사이트가 있으면 URL 업데이트, 없으면 추가
-      const existingIdx = (serverData.custom_sites || []).findIndex(s => s.name === name);
-      if (existingIdx !== -1) {
-        serverData.custom_sites[existingIdx].list_url = url;
-        serverData.custom_sites[existingIdx].base_url = originUrl;
-        serverData.custom_sites[existingIdx].enabled = true;
+      // 삭제했던 기본 4개 사이트를 다시 추가한 경우 기본 사이트로 재활성화 (전용 수집기 유지)
+      const matchedDefault = DEFAULT_SITES_META.find(s => hostLower.includes(s.host));
+      if (matchedDefault) {
+        if (!serverData.sites || typeof serverData.sites !== "object") {
+          serverData.sites = {};
+        }
+        serverData.sites[matchedDefault.key] = {
+          ...(serverData.sites[matchedDefault.key] || { name: matchedDefault.name, url: matchedDefault.url }),
+          enabled: true
+        };
       } else {
-        serverData.custom_sites.push({
-          enabled: true,
-          name: name,
-          list_url: url,
-          base_url: originUrl
-        });
+        // 이미 동일 이름 사이트가 있으면 URL 업데이트, 없으면 추가
+        const existingIdx = (serverData.custom_sites || []).findIndex(s => s.name === name);
+        if (existingIdx !== -1) {
+          serverData.custom_sites[existingIdx].list_url = url;
+          serverData.custom_sites[existingIdx].base_url = originUrl;
+          serverData.custom_sites[existingIdx].enabled = true;
+        } else {
+          serverData.custom_sites.push({
+            enabled: true,
+            name: name,
+            list_url: url,
+            base_url: originUrl
+          });
+        }
       }
 
       nameInp.value = "";
@@ -2675,6 +2725,13 @@ ${contextText}
             existingCfg.exclude_keywords = serverData.exclude_keywords;
             existingCfg.search_days = serverData.search_days;
             existingCfg.auto_archive_expired = serverData.auto_archive_expired;
+            if (serverData.sites && typeof serverData.sites === "object") {
+              const mergedSites = { ...(existingCfg.sites || {}) };
+              Object.keys(serverData.sites).forEach(k => {
+                mergedSites[k] = { ...(mergedSites[k] || {}), ...serverData.sites[k] };
+              });
+              existingCfg.sites = mergedSites;
+            }
             existingCfg.custom_sites = serverData.custom_sites;
             return existingCfg;
           }, token, "chore: sync config.json from web dashboard [skip ci]");
