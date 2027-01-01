@@ -88,7 +88,7 @@
     {
       "enabled": true,
       "name": "누리장터",
-      "list_url": "https://nuri.g2b.go.kr/)/",
+      "list_url": "https://nuri.g2b.go.kr/",
       "base_url": "https://nuri.g2b.go.kr"
     }
   ],

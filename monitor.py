@@ -8,6 +8,7 @@ import re
 import smtplib
 import ssl
 import subprocess
+import urllib.error
 import urllib.parse
 import urllib.request
 from email.mime.multipart import MIMEMultipart
@@ -1203,52 +1204,154 @@ def fetch_hsbiz_bizcenter(site_name: str = "화성중소기업지원센터", max
     return items
 
 
-def fetch_g2b(site_name: str = "나라장터", is_nuri: bool = False, max_pages: int = 3) -> List[Dict]:
+def fetch_g2b(
+    site_name: str = "나라장터",
+    is_nuri: bool = False,
+    max_pages: int = 3,
+    keywords: Optional[List[str]] = None,
+    diagnostics: Optional[Dict[str, str]] = None,
+) -> List[Dict]:
     """
     나라장터(g2b.go.kr) 및 누리장터(nuri.g2b.go.kr) 입찰공고 수집.
     차세대 나라장터/누리장터는 WebSquare SPA 구조로, 공공데이터포털(data.go.kr) 공식 OpenAPI를 사용합니다.
-    환경변수 DATA_GO_KR_API_KEY (또는 G2B_API_KEY)가 설정되어 있어야 동작합니다.
+    - 전체 목록 1~2페이지(오래된 순 200건)만 가져오면 키워드 매칭 공고가 누락되므로,
+      공식 키워드 검색 오퍼레이션(*PPSSrch, bidNtceNm 파라미터)으로 설정 키워드별 직접 검색합니다.
+    - 조회 기간 제한(최대 7일)을 준수하여 최근 14일(7일씩 2구간)을 조회합니다.
     """
     api_key = (os.environ.get("DATA_GO_KR_API_KEY") or os.environ.get("G2B_API_KEY") or "").strip()
     if not api_key:
+        msg = "DATA_GO_KR_API_KEY 미설정"
         print(
             f"[안내] {site_name}: 차세대 조달청 시스템은 공공데이터포털 OpenAPI 키(DATA_GO_KR_API_KEY) 설정 시 수집됩니다."
         )
+        if diagnostics is not None:
+            diagnostics[site_name] = msg
         return []
 
     items: List[Dict] = []
     seen_local: Set[str] = set()
 
-    today = datetime.date.today()
-    # 공공데이터포털 나라장터/누리장터 API 최대 7일 조회 제한 준수
-    start_dt = today - datetime.timedelta(days=6)
-    bgn_dt_str = start_dt.strftime("%Y%m%d0000")
-    end_dt_str = today.strftime("%Y%m%d2359")
+    # 인증키 인코딩 후보 준비 (사용자가 Encoding 키 또는 Decoding 키 중 무엇을 등록했든 자동 대응)
+    key_candidates: List[str] = []
+    if "%" in api_key:
+        key_candidates.append(api_key)
+        unquoted = urllib.parse.unquote(api_key)
+        re_quoted = urllib.parse.quote(unquoted, safe="")
+        if re_quoted not in key_candidates:
+            key_candidates.append(re_quoted)
+    else:
+        key_candidates.append(urllib.parse.quote(api_key, safe=""))
+        key_candidates.append(api_key)
+    active_key = key_candidates[0]
 
-    # ServiceKey가 이미 URL 인코딩되어 있는지 여부 처리
-    encoded_key = api_key if "%" in api_key else urllib.parse.quote(api_key, safe="")
+    today = datetime.date.today()
+    # 7일 단위 2구간 (최근 14일) - 연휴/주말에도 진행중 입찰공고 누락 방지
+    date_windows = [
+        (today - datetime.timedelta(days=6), today),
+        (today - datetime.timedelta(days=13), today - datetime.timedelta(days=7)),
+    ]
 
     if is_nuri:
         endpoints = [
-            ("민간용역", "https://apis.data.go.kr/1230000/ao/PrvtBidNtceService/getPrvtBidPblancListInfoServc"),
+            ("민간용역", "https://apis.data.go.kr/1230000/ao/PrvtBidNtceService/getPrvtBidPblancListInfoServcPPSSrch"),
+            ("민간물품", "https://apis.data.go.kr/1230000/ao/PrvtBidNtceService/getPrvtBidPblancListInfoThngPPSSrch"),
         ]
     else:
         endpoints = [
-            ("용역", "https://apis.data.go.kr/1230000/ad/BidPublicInfoService/getBidPblancListInfoServc"),
-            ("물품", "https://apis.data.go.kr/1230000/ad/BidPublicInfoService/getBidPblancListInfoThng"),
+            ("용역", "https://apis.data.go.kr/1230000/ad/BidPublicInfoService/getBidPblancListInfoServcPPSSrch"),
+            ("물품", "https://apis.data.go.kr/1230000/ad/BidPublicInfoService/getBidPblancListInfoThngPPSSrch"),
         ]
 
-    for cat_label, base_ep in endpoints:
-        for page in range(1, min(max_pages, 2) + 1):
-            qs = (
-                f"ServiceKey={encoded_key}&inqryDiv=1&type=json"
-                f"&inqryBgnDt={bgn_dt_str}&inqryEndDt={end_dt_str}"
-                f"&pageNo={page}&numOfRows=100"
-            )
-            url = f"{base_ep}?{qs}"
+    search_kws = [kw.strip() for kw in (keywords or []) if kw and kw.strip()]
+    if not search_kws:
+        search_kws = [""]
+
+    def _call_openapi(base_ep: str, params_qs: str) -> Tuple[Optional[Dict], str]:
+        nonlocal active_key
+        tried = [active_key] + [k for k in key_candidates if k != active_key]
+        last_err = ""
+        for cand_key in tried:
+            full_url = f"{base_ep}?serviceKey={cand_key}&{params_qs}"
+            req = urllib.request.Request(full_url, headers=dict(HEADERS))
             try:
-                res_text = fetch_text(url, timeout=15)
-                data = json.loads(res_text)
+                with urllib.request.urlopen(req, context=SSL_CTX, timeout=15) as resp:
+                    raw_text = resp.read().decode("utf-8", errors="ignore")
+                try:
+                    parsed = json.loads(raw_text)
+                except Exception:
+                    m_msg = re.search(r"<returnAuthMsg>([^<]+)</returnAuthMsg>", raw_text)
+                    m_err = re.search(r"<errMsg>([^<]+)</errMsg>", raw_text)
+                    err_info = f"{m_err.group(1) if m_err else 'NON_JSON'} ({m_msg.group(1) if m_msg else raw_text[:100]})"
+                    last_err = err_info
+                    if "SERVICE_KEY" in err_info or "AUTH" in err_info:
+                        continue
+                    return None, err_info
+
+                # JSON 에러 응답(OpenAPI_ServiceResponse) 체크
+                if "OpenAPI_ServiceResponse" in parsed:
+                    hdr = (parsed["OpenAPI_ServiceResponse"] or {}).get("cmmMsgHeader", {}) or {}
+                    err_info = f"{hdr.get('errMsg', 'ERROR')} ({hdr.get('returnAuthMsg', '')}, code={hdr.get('returnReasonCode', '')})"
+                    last_err = err_info
+                    if hdr.get("returnReasonCode") in ("30", "31", "20"):
+                        continue
+                    return None, err_info
+
+                resp_hdr = ((parsed.get("response", {}) or {}).get("header", {}) or {})
+                res_code = str(resp_hdr.get("resultCode", "00"))
+                if res_code != "00":
+                    err_info = f"resultCode={res_code} ({resp_hdr.get('resultMsg', '')})"
+                    last_err = err_info
+                    return None, err_info
+
+                active_key = cand_key
+                return parsed, ""
+            except urllib.error.HTTPError as he:
+                err_body = ""
+                try:
+                    err_body = he.read().decode("utf-8", errors="ignore")
+                except Exception:
+                    pass
+                m_auth = re.search(r'"returnAuthMsg"\s*:\s*"([^"]+)"', err_body) or re.search(r"<returnAuthMsg>([^<]+)</returnAuthMsg>", err_body)
+                m_em = re.search(r'"errMsg"\s*:\s*"([^"]+)"', err_body) or re.search(r"<errMsg>([^<]+)</errMsg>", err_body)
+                detail = f"{m_em.group(1) if m_em else ''} {m_auth.group(1) if m_auth else ''}".strip() or err_body[:120]
+                last_err = f"HTTP {he.code}: {detail}"
+                if he.code in (401, 403) and ("SERVICE_KEY" in detail or "등록되지 않은" in detail):
+                    continue
+                return None, last_err
+            except Exception as exc:
+                last_err = f"{type(exc).__name__}: {exc}"
+                return None, last_err
+        return None, last_err
+
+    auth_failed = False
+    last_error_msg = ""
+    api_calls = 0
+
+    for cat_label, base_ep in endpoints:
+        if auth_failed:
+            break
+        for kw in search_kws:
+            if auth_failed:
+                break
+            kw_param = f"&bidNtceNm={urllib.parse.quote(kw)}" if kw else ""
+            for w_start, w_end in date_windows:
+                bgn_dt_str = w_start.strftime("%Y%m%d0000")
+                end_dt_str = w_end.strftime("%Y%m%d2359")
+                qs = (
+                    f"inqryDiv=1&type=json"
+                    f"&inqryBgnDt={bgn_dt_str}&inqryEndDt={end_dt_str}"
+                    f"{kw_param}&pageNo=1&numOfRows=50"
+                )
+                api_calls += 1
+                data, err_msg = _call_openapi(base_ep, qs)
+                if err_msg:
+                    last_error_msg = f"[{cat_label}/{kw or '전체'}] {err_msg}"
+                    print(f"[경고] {site_name} {last_error_msg}")
+                    if any(code in err_msg for code in ("HTTP 401", "HTTP 403", "SERVICE_KEY", "등록되지 않은", "NO_OPENAPI_SERVICE")):
+                        auth_failed = True
+                        break
+                    continue
+
                 body = (data.get("response", {}) or {}).get("body", {}) or {}
                 raw_items = body.get("items", [])
                 if isinstance(raw_items, dict):
@@ -1256,7 +1359,7 @@ def fetch_g2b(site_name: str = "나라장터", is_nuri: bool = False, max_pages:
                 if isinstance(raw_items, dict):
                     raw_items = [raw_items]
                 if not raw_items:
-                    break
+                    continue
 
                 for row in raw_items:
                     ntce_no = str(row.get("bidNtceNo") or "").strip()
@@ -1302,11 +1405,15 @@ def fetch_g2b(site_name: str = "나라장터", is_nuri: bool = False, max_pages:
                         "_api_detail_text": api_detail,
                     })
 
-                if len(raw_items) < 100:
-                    break
-            except Exception as e:
-                print(f"[경고] {site_name}({cat_label} {page}페이지) OpenAPI 수집 실패: {e}")
-                break
+    if diagnostics is not None:
+        if auth_failed:
+            diagnostics[site_name] = f"오류: {last_error_msg}"
+        elif items:
+            diagnostics[site_name] = f"정상 ({len(items)}건 수집, {api_calls}회 조회)"
+        elif last_error_msg:
+            diagnostics[site_name] = f"0건 (마지막 오류: {last_error_msg})"
+        else:
+            diagnostics[site_name] = f"정상 응답 (최근 14일 내 키워드 매칭 0건, {api_calls}회 조회)"
 
     return items
 
@@ -1328,7 +1435,12 @@ def _select_board_rows(soup: BeautifulSoup, row_sel: str = "") -> List:
     return []
 
 
-def fetch_custom_site(site_cfg: Dict, max_pages: int = 3) -> List[Dict]:
+def fetch_custom_site(
+    site_cfg: Dict,
+    max_pages: int = 3,
+    keywords: Optional[List[str]] = None,
+    diagnostics: Optional[Dict[str, str]] = None,
+) -> List[Dict]:
     """사용자가 추가한 커스텀 검색 사이트 수집 (전용 수집기 자동 연동 + 메인 URL 게시판 자동 탐색 지원)."""
     items = []
     name = site_cfg.get("name", "추가 사이트")
@@ -1347,9 +1459,9 @@ def fetch_custom_site(site_cfg: Dict, max_pages: int = 3) -> List[Dict]:
     if "bizcenter.hsbiz.or.kr" in host:
         return fetch_hsbiz_bizcenter(name, max_pages=max_pages)
     if "nuri.g2b.go.kr" in host:
-        return fetch_g2b(name, is_nuri=True, max_pages=max_pages)
+        return fetch_g2b(name, is_nuri=True, max_pages=max_pages, keywords=keywords, diagnostics=diagnostics)
     if host.endswith("g2b.go.kr"):
-        return fetch_g2b(name, is_nuri=False, max_pages=max_pages)
+        return fetch_g2b(name, is_nuri=False, max_pages=max_pages, keywords=keywords, diagnostics=diagnostics)
 
     row_sel = site_cfg.get("row_selector", "")
     title_sel = site_cfg.get("title_selector", "")
@@ -1889,9 +2001,10 @@ def main():
         print(f"- 한국콘텐츠진흥원(KOCCA) 수집: {len(posts)}건")
         all_posts.extend(posts)
 
+    site_diagnostics: Dict[str, str] = {}
     for c_site in config.get("custom_sites", []):
         if c_site.get("enabled", False):
-            posts = fetch_custom_site(c_site, max_pages=max_pages)
+            posts = fetch_custom_site(c_site, max_pages=max_pages, keywords=keywords, diagnostics=site_diagnostics)
             print(f"- {c_site.get('name')} 수집: {len(posts)}건")
             all_posts.extend(posts)
 
@@ -2085,6 +2198,8 @@ def main():
     server_db["deleted_titles"] = list(deleted_titles)
     server_db["restored_ids"] = list(restored_ids)
     server_db["favorite_ids"] = favorite_ids_list
+    if site_diagnostics:
+        server_db["site_diagnostics"] = site_diagnostics
     save_server_db(server_db, config)
     print(
         f"[서버 DB 갱신] 진행중 공고: {len(active_items_list)}건 | "
