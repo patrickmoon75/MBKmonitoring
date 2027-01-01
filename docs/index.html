@@ -131,6 +131,23 @@
       display: inline-flex;
       align-items: center;
       gap: 6px;
+      transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
+    }
+    .kw-chip.clickable {
+      cursor: pointer;
+      user-select: none;
+      border: 1px solid #c7d2fe;
+    }
+    .kw-chip.clickable:hover {
+      background: #dbeafe;
+      color: #1e40af;
+      border-color: #93c5fd;
+    }
+    .kw-chip.clickable.active {
+      background: #2563eb;
+      color: #ffffff;
+      border-color: #1d4ed8;
+      box-shadow: 0 2px 6px rgba(37, 99, 235, 0.35);
     }
     .kw-chip.exclude {
       background: #fef2f2;
@@ -630,7 +647,7 @@
       <div class="panel">
         <div class="panel-title">
           <span>🎯 모니터링 키워드 관리</span>
-          <span style="font-size:12px;color:var(--muted);font-weight:400;">포함(파란색) / 제외(빨간색)</span>
+          <span style="font-size:12px;color:var(--muted);font-weight:400;">포함(파란색 · 클릭 시 바로 검색) / 제외(빨간색)</span>
         </div>
         <div class="kw-list" id="keywordContainer"></div>
         <div style="margin-top:10px;padding-top:10px;border-top:1px dashed var(--border);" class="kw-list" id="excludeContainer"></div>
@@ -708,7 +725,7 @@
           <button class="btn btn-danger" id="bulkDeleteBtn" style="display:none;padding:8px 14px;" onclick="bulkActionSelected()">
             🗑️ 선택 항목 일괄 삭제 (0건)
           </button>
-          <input type="text" class="search-input" id="searchInput" placeholder="공고명, 기관명, 키워드 검색..." oninput="renderTable()" />
+          <input type="search" class="search-input" id="searchInput" placeholder="공고명, 기관명, 키워드 검색..." oninput="onSearchInputChange()" />
         </div>
       </div>
 
@@ -1435,15 +1452,63 @@
       }
     }
 
+    function updateKeywordChipActiveState() {
+      const currentQ = (document.getElementById("searchInput")?.value || "").trim().toLowerCase();
+      document.querySelectorAll("#keywordContainer .kw-chip.clickable").forEach(chip => {
+        const kw = (chip.dataset.keyword || "").trim().toLowerCase();
+        chip.classList.toggle("active", Boolean(currentQ) && currentQ === kw);
+      });
+    }
+
+    function onSearchInputChange() {
+      updateKeywordChipActiveState();
+      renderTable();
+    }
+
+    function filterByKeyword(kw) {
+      const input = document.getElementById("searchInput");
+      if (!input) return;
+      const target = (kw || "").trim();
+      const current = input.value.trim();
+
+      if (current.toLowerCase() === target.toLowerCase()) {
+        input.value = "";
+        showToast("🔍 키워드 검색 필터를 해제했습니다.");
+      } else {
+        input.value = target;
+        showToast(`🔍 '#${target}' 키워드로 리스트를 검색합니다. (다시 클릭하면 해제)`);
+      }
+      updateKeywordChipActiveState();
+      renderTable();
+    }
+
     function renderKeywords() {
       const kwBox = document.getElementById("keywordContainer");
       kwBox.innerHTML = `<strong style="font-size:13px;margin-right:4px;">포함:</strong>`;
       serverData.keywords.forEach((kw, idx) => {
         const span = document.createElement("span");
-        span.className = "kw-chip";
-        span.innerHTML = `#${kw} <button onclick="removeKeyword(${idx})" title="삭제">×</button>`;
+        span.className = "kw-chip clickable";
+        span.dataset.keyword = kw;
+        span.title = `클릭 시 '${kw}' 키워드로 리스트 검색 (다시 클릭하면 해제)`;
+        span.addEventListener("click", () => filterByKeyword(kw));
+
+        const label = document.createElement("span");
+        label.textContent = `#${kw}`;
+        span.appendChild(label);
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.title = "삭제";
+        delBtn.textContent = "×";
+        delBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          removeKeyword(idx);
+        });
+        span.appendChild(delBtn);
+
         kwBox.appendChild(span);
       });
+      updateKeywordChipActiveState();
       const addGroup = document.createElement("div");
       addGroup.className = "kw-input-group";
       addGroup.innerHTML = `
@@ -2164,12 +2229,26 @@ ${contextText}
       }
 
       if (q) {
-        list = list.filter(item =>
-          (item.title || "").toLowerCase().includes(q) ||
-          (item.agency || "").toLowerCase().includes(q) ||
-          (item.summary || "").toLowerCase().includes(q) ||
-          (item.matched_keywords || []).some(k => k.toLowerCase().includes(q))
-        );
+        const isShortAlphaNum = /^[a-z0-9]{1,3}$/.test(q);
+        const escapedQ = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const shortWordRegex = isShortAlphaNum ? new RegExp(`(?<![a-z])${escapedQ}(?![a-z])`, "i") : null;
+        list = list.filter(item => {
+          if ((item.matched_keywords || []).some(k => k.toLowerCase() === q || (!isShortAlphaNum && k.toLowerCase().includes(q)))) {
+            return true;
+          }
+          if (shortWordRegex) {
+            return (
+              shortWordRegex.test(item.title || "") ||
+              shortWordRegex.test(item.agency || "") ||
+              shortWordRegex.test(item.summary || "")
+            );
+          }
+          return (
+            (item.title || "").toLowerCase().includes(q) ||
+            (item.agency || "").toLowerCase().includes(q) ||
+            (item.summary || "").toLowerCase().includes(q)
+          );
+        });
       }
 
       // ⭐ 관심공고 최상단 고정 + 사용자 선택 정렬(공고일 / 마감일) 적용
@@ -2240,7 +2319,11 @@ ${contextText}
       }
 
       tbody.innerHTML = list.map((item, idx) => {
-        const badges = (item.matched_keywords || []).map(k => `<span class="badge">#${escapeHtml(k)}</span>`).join("");
+        const badges = (item.matched_keywords || []).map(k => {
+          const safeKw = escapeHtml(k);
+          const jsKw = JSON.stringify(k).replace(/"/g, "&quot;");
+          return `<span class="badge" style="cursor:pointer;" title="클릭 시 '${safeKw}' 키워드로 검색" onclick="filterByKeyword(${jsKw})">#${safeKw}</span>`;
+        }).join("");
         const isDeleted = serverData.deleted_ids.includes(item.id);
         const isFav = favSet.has(item.id);
         const isChecked = selectedIds.has(item.id) ? "checked" : "";
