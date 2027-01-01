@@ -1,5 +1,5 @@
 {
-  "updated_at": "2027-01-01 08:46:45",
+  "updated_at": "2027-01-01 08:46:59",
   "keywords": [
     "AI",
     "인공지능",
@@ -31,7 +31,7 @@
       "url": "https://www.bizinfo.go.kr/web/lay1/bbs/S1T122C128/AS/74/list.do"
     },
     "egbiz": {
-      "enabled": true,
+      "enabled": false,
       "name": "경기기업비서 (이지비즈)",
       "url": "https://www.egbiz.or.kr/sp/supportPrjCatList.do"
     },
