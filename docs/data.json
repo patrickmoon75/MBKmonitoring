@@ -1,5 +1,5 @@
 {
-  "updated_at": "2027-01-01 07:58:33",
+  "updated_at": "2027-01-01 08:01:45",
   "keywords": [
     "AI",
     "인공지능",
@@ -78,6 +78,12 @@
       "name": "화성중소기업지원센터",
       "list_url": "https://bizcenter.hsbiz.or.kr/",
       "base_url": "https://bizcenter.hsbiz.or.kr"
+    },
+    {
+      "enabled": true,
+      "name": "나라장터",
+      "list_url": "https://www.g2b.go.kr/",
+      "base_url": "https://www.g2b.go.kr"
     }
   ],
   "favorite_ids": [
