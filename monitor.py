@@ -1274,7 +1274,7 @@ def fetch_g2b(
             full_url = f"{base_ep}?serviceKey={cand_key}&{params_qs}"
             req = urllib.request.Request(full_url, headers=dict(HEADERS))
             try:
-                with urllib.request.urlopen(req, context=SSL_CTX, timeout=15) as resp:
+                with urllib.request.urlopen(req, context=SSL_CTX, timeout=8) as resp:
                     raw_text = resp.read().decode("utf-8", errors="ignore")
                 try:
                     parsed = json.loads(raw_text)
@@ -1323,90 +1323,127 @@ def fetch_g2b(
                 return None, last_err
         return None, last_err
 
-    auth_failed = False
-    last_error_msg = ""
-    api_calls = 0
+    # 1) 먼저 첫 번째 요청 1건으로 인증키·네트워크 정상 여부를 빠르게 사전 검증 (장애 시 88회 대기 방지)
+    first_cat, first_ep = endpoints[0]
+    first_kw = search_kws[0]
+    first_w_start, first_w_end = date_windows[0]
+    probe_qs = (
+        f"inqryDiv=1&type=json"
+        f"&inqryBgnDt={first_w_start.strftime('%Y%m%d0000')}&inqryEndDt={first_w_end.strftime('%Y%m%d2359')}"
+        f"{('&bidNtceNm=' + urllib.parse.quote(first_kw)) if first_kw else ''}&pageNo=1&numOfRows=50"
+    )
+    probe_data, probe_err = _call_openapi(first_ep, probe_qs)
+    if probe_err and any(
+        code in probe_err
+        for code in ("HTTP 401", "HTTP 403", "SERVICE_KEY", "등록되지 않은", "NO_OPENAPI_SERVICE", "timed out", "TimeoutError", "URLError")
+    ):
+        err_full = f"[{first_cat}/{first_kw or '전체'}] {probe_err}"
+        print(f"[경고] {site_name} 사전 검증 실패: {err_full}")
+        if diagnostics is not None:
+            diagnostics[site_name] = f"오류: {err_full}"
+        return []
 
+    # 2) 나머지 요청 목록 구성 후 병렬 실행 (max_workers=4, 총 15~25초 내 완료)
+    tasks: List[Tuple[str, str, str, str]] = []
     for cat_label, base_ep in endpoints:
-        if auth_failed:
-            break
         for kw in search_kws:
-            if auth_failed:
-                break
             kw_param = f"&bidNtceNm={urllib.parse.quote(kw)}" if kw else ""
             for w_start, w_end in date_windows:
-                bgn_dt_str = w_start.strftime("%Y%m%d0000")
-                end_dt_str = w_end.strftime("%Y%m%d2359")
                 qs = (
                     f"inqryDiv=1&type=json"
-                    f"&inqryBgnDt={bgn_dt_str}&inqryEndDt={end_dt_str}"
+                    f"&inqryBgnDt={w_start.strftime('%Y%m%d0000')}&inqryEndDt={w_end.strftime('%Y%m%d2359')}"
                     f"{kw_param}&pageNo=1&numOfRows=50"
                 )
-                api_calls += 1
-                data, err_msg = _call_openapi(base_ep, qs)
-                if err_msg:
-                    last_error_msg = f"[{cat_label}/{kw or '전체'}] {err_msg}"
-                    print(f"[경고] {site_name} {last_error_msg}")
-                    if any(code in err_msg for code in ("HTTP 401", "HTTP 403", "SERVICE_KEY", "등록되지 않은", "NO_OPENAPI_SERVICE")):
-                        auth_failed = True
-                        break
+                if base_ep == first_ep and qs == probe_qs:
                     continue
+                tasks.append((cat_label, kw, base_ep, qs))
 
-                body = (data.get("response", {}) or {}).get("body", {}) or {}
-                raw_items = body.get("items", [])
-                if isinstance(raw_items, dict):
-                    raw_items = raw_items.get("item", [])
-                if isinstance(raw_items, dict):
-                    raw_items = [raw_items]
-                if not raw_items:
-                    continue
+    results_list: List[Tuple[str, str, Optional[Dict], str]] = [
+        (first_cat, first_kw, probe_data, probe_err)
+    ]
 
-                for row in raw_items:
-                    ntce_no = str(row.get("bidNtceNo") or "").strip()
-                    ntce_ord = str(row.get("bidNtceOrd") or "00").strip()
-                    title = " ".join((row.get("bidNtceNm") or "").split())
-                    if not title:
-                        continue
+    if tasks:
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            futs = [
+                (cat_label, kw, executor.submit(_call_openapi, base_ep, qs))
+                for cat_label, kw, base_ep, qs in tasks
+            ]
+            for cat_label, kw, fut in futs:
+                try:
+                    d_res, e_res = fut.result()
+                except Exception as exc:
+                    d_res, e_res = None, f"{type(exc).__name__}: {exc}"
+                results_list.append((cat_label, kw, d_res, e_res))
 
-                    prefix = "nuri" if is_nuri else "g2b"
-                    post_id = f"{prefix}_{ntce_no}_{ntce_ord}" if ntce_no else f"{prefix}_{re.sub(r'[^A-Za-z0-9가-힣_]', '', title)[:30]}"
-                    if post_id in seen_local:
-                        continue
-                    seen_local.add(post_id)
+    auth_failed = False
+    last_error_msg = ""
+    api_calls = len(results_list)
 
-                    reg_date = normalize_date_str(row.get("bidNtceDt", ""))
-                    end_date = normalize_date_str(row.get("bidClseDt", ""))
-                    period = f"{reg_date} ~ {end_date}".strip(" ~") if (reg_date or end_date) else reg_date
-                    org = (row.get("dminsttNm") or row.get("ntceInsttNm") or "").strip()
-                    detail_url = (row.get("bidNtceDtlUrl") or row.get("bidNtceUrl") or "").strip()
-                    if not detail_url:
-                        detail_url = "https://nuri.g2b.go.kr/" if is_nuri else "https://www.g2b.go.kr/"
+    for cat_label, kw, data, err_msg in results_list:
+        if err_msg:
+            last_error_msg = f"[{cat_label}/{kw or '전체'}] {err_msg}"
+            print(f"[경고] {site_name} {last_error_msg}")
+            if any(code in err_msg for code in ("HTTP 401", "HTTP 403", "SERVICE_KEY", "등록되지 않은", "NO_OPENAPI_SERVICE")):
+                auth_failed = True
+            continue
+        if not data:
+            continue
 
-                    budget = row.get("asignBdgtAmt") or row.get("presmptPrce") or ""
-                    budget_str = f"배정예산/추정가격: {int(float(budget)):,}원" if str(budget).replace(".", "", 1).isdigit() else ""
-                    detail_parts = [
-                        f"공고번호: {ntce_no}-{ntce_ord}" if ntce_no else "",
-                        f"수요기관: {org}" if org else "",
-                        f"입찰방식: {row.get('bidMethdNm')}" if row.get("bidMethdNm") else "",
-                        f"계약방법: {row.get('cntrctCnclsMthdNm')}" if row.get("cntrctCnclsMthdNm") else "",
-                        budget_str,
-                        f"입찰마감: {row.get('bidClseDt')}" if row.get("bidClseDt") else "",
-                    ]
-                    api_detail = " / ".join(p for p in detail_parts if p)
+        body = (data.get("response", {}) or {}).get("body", {}) or {}
+        raw_items = body.get("items", [])
+        if isinstance(raw_items, dict):
+            raw_items = raw_items.get("item", [])
+        if isinstance(raw_items, dict):
+            raw_items = [raw_items]
+        if not raw_items:
+            continue
 
-                    items.append({
-                        "id": post_id,
-                        "site": site_name,
-                        "title": title,
-                        "agency": f"{org} ({cat_label})" if org else f"{site_name} ({cat_label})",
-                        "period": period,
-                        "reg_date": reg_date,
-                        "url": detail_url,
-                        "_api_detail_text": api_detail,
-                    })
+        for row in raw_items:
+            ntce_no = str(row.get("bidNtceNo") or "").strip()
+            ntce_ord = str(row.get("bidNtceOrd") or "00").strip()
+            title = " ".join((row.get("bidNtceNm") or "").split())
+            if not title:
+                continue
+
+            prefix = "nuri" if is_nuri else "g2b"
+            post_id = f"{prefix}_{ntce_no}_{ntce_ord}" if ntce_no else f"{prefix}_{re.sub(r'[^A-Za-z0-9가-힣_]', '', title)[:30]}"
+            if post_id in seen_local:
+                continue
+            seen_local.add(post_id)
+
+            reg_date = normalize_date_str(row.get("bidNtceDt", ""))
+            end_date = normalize_date_str(row.get("bidClseDt", ""))
+            period = f"{reg_date} ~ {end_date}".strip(" ~") if (reg_date or end_date) else reg_date
+            org = (row.get("dminsttNm") or row.get("ntceInsttNm") or "").strip()
+            detail_url = (row.get("bidNtceDtlUrl") or row.get("bidNtceUrl") or "").strip()
+            if not detail_url:
+                detail_url = "https://nuri.g2b.go.kr/" if is_nuri else "https://www.g2b.go.kr/"
+
+            budget = row.get("asignBdgtAmt") or row.get("presmptPrce") or ""
+            budget_str = f"배정예산/추정가격: {int(float(budget)):,}원" if str(budget).replace(".", "", 1).isdigit() else ""
+            detail_parts = [
+                f"공고번호: {ntce_no}-{ntce_ord}" if ntce_no else "",
+                f"수요기관: {org}" if org else "",
+                f"입찰방식: {row.get('bidMethdNm')}" if row.get("bidMethdNm") else "",
+                f"계약방법: {row.get('cntrctCnclsMthdNm')}" if row.get("cntrctCnclsMthdNm") else "",
+                budget_str,
+                f"입찰마감: {row.get('bidClseDt')}" if row.get("bidClseDt") else "",
+            ]
+            api_detail = " / ".join(p for p in detail_parts if p)
+
+            items.append({
+                "id": post_id,
+                "site": site_name,
+                "title": title,
+                "agency": f"{org} ({cat_label})" if org else f"{site_name} ({cat_label})",
+                "period": period,
+                "reg_date": reg_date,
+                "url": detail_url,
+                "_api_detail_text": api_detail,
+            })
 
     if diagnostics is not None:
-        if auth_failed:
+        if auth_failed and not items:
             diagnostics[site_name] = f"오류: {last_error_msg}"
         elif items:
             diagnostics[site_name] = f"정상 ({len(items)}건 수집, {api_calls}회 조회)"
