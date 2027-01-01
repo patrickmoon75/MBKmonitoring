@@ -68,12 +68,6 @@
     },
     {
       "enabled": true,
-      "name": "화성산업진흥원",
-      "list_url": "https://platform.hsbiz.or.kr/",
-      "base_url": "https://platform.hsbiz.or.kr"
-    },
-    {
-      "enabled": true,
       "name": "화성중소기업지원센터",
       "list_url": "https://bizcenter.hsbiz.or.kr/",
       "base_url": "https://bizcenter.hsbiz.or.kr"
